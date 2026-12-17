@@ -1,0 +1,70 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import E from './load.mjs';
+
+test('translateQuery', () => {
+  assert.equal(E.translateQuery('1girl solo').gel, '1girl solo');
+  assert.equal(E.translateQuery('rating:g').gel, 'rating:general');
+  assert.equal(E.translateQuery('rating:g,s').gel, '{rating:general ~ rating:sensitive}');
+  assert.equal(E.translateQuery('-rating:e,q').gel, '-rating:explicit -rating:questionable');
+  assert.equal(E.translateQuery('~cat ~dog').gel, '{cat ~ dog}');
+  assert.equal(E.translateQuery('score:10..20').gel, 'score:>=10 score:<=20');
+  assert.equal(E.translateQuery('re:zero_kara_hajimeru_isekai_seikatsu').gel, 're:zero_kara_hajimeru_isekai_seikatsu');
+  assert.equal(E.translateQuery('order:id_desc limit:50 cat').gel, 'cat');
+  assert.equal(E.translateQuery('is:sfw').gel, '{rating:general ~ rating:sensitive}');
+  assert.equal(E.translateQuery('').gel, '');
+  for (const q of ['order:score', 'fav:someone', 'pool:123', 'status:deleted', 'date:2024-01-01', 'random:20'])
+    assert.equal(E.translateQuery(q).ok, false, q);
+});
+
+test('parseGelDate', () => {
+  assert.equal(E.parseGelDate('Wed Dec 17 04:25:00 -0600 2026'), Date.UTC(2026, 11, 17, 10, 25, 0));
+  assert.equal(E.parseGelDate('Sat Mar  1 00:00:00 +0900 2025'), Date.UTC(2025, 1, 28, 15, 0, 0));
+});
+
+test('LagStats', () => {
+  const l = new E.LagStats();
+  assert.equal(l.maxLag(), 3 * 86400e3);
+  for (let i = 0; i < 100; i++) l.add(i * 60e3);
+  assert.ok(Math.abs(l.median() - 50 * 60e3) < 2 * 60e3);
+  assert.equal(l.maxLag(), 99 * 60e3 * 1.25 + 3600e3); // p99 * 1.25 + 1h
+  const r = new E.LagStats(JSON.parse(JSON.stringify(l)));
+  assert.equal(r.count, 100);
+});
+
+test('classify: dups, hidden-on-danbooru, user uploads', () => {
+  const H = 3600e3;
+  const gel = [
+    { gid: 5, md5: 'a', t: 10 * H, owner: 'danbooru' },  // on page -> dup
+    { gid: 4, md5: 'b', t: 9 * H, owner: 'danbooru' },   // active elsewhere on danbooru -> dup
+    { gid: 3, md5: 'c', t: 8 * H, owner: 'danbooru' },   // deleted on danbooru -> unique at danbooru time
+    { gid: 2, md5: 'd', t: 7 * H, owner: 'someone' },    // gelbooru-only upload -> unique at gelbooru time
+    { gid: 1, md5: 'e', t: 6 * H, owner: 'danbooru' },   // bot, unknown to danbooru -> gel time - median lag
+  ];
+  const status = new Map([['b', { id: 100, t: 8 * H, del: false }], ['c', { id: 99, t: 7.5 * H, del: true }]]);
+  const lag = new E.LagStats();
+  for (let i = 0; i < 60; i++) lag.add(H);
+  const r = E.classify(gel, new Set(['a']), status, ['danbooru'], lag);
+  assert.equal(r.dups, 2);
+  assert.deepEqual(r.unique.map(x => [x.md5, x.e / H]), [['c', 7.5], ['d', 7], ['e', 5]]);
+  assert.equal(r.unique[0].danId, 99);
+  assert.deepEqual(r.offsets.map(x => x / H), [1, 0.5]);
+});
+
+test('placeExtras', () => {
+  const page = [{ id: 30, t: 30 }, { id: 20, t: 20 }, { id: 10, t: 10 }];
+  const r = E.placeExtras(page, [{ e: 35 }, { e: 25 }, { e: 20 }, { e: 5 }]);
+  assert.deepEqual(r.map(x => x.before), [30, 20, 10, 0]);
+});
+
+test('blacklist', () => {
+  const f = E.compileBlacklist(['guro', 'furry -rating:g', '~a ~b c', 'cat_*', 'fav:x']);
+  const p = (tags, rating = 'g') => ({ tags, rating });
+  assert.equal(f(p('1girl guro')), true);
+  assert.equal(f(p('furry', 'g')), false);
+  assert.equal(f(p('furry', 'e')), true);
+  assert.equal(f(p('a c')), true);
+  assert.equal(f(p('c')), false);
+  assert.equal(f(p('cat_ears')), true);
+  assert.equal(f(p('solo')), false);
+});

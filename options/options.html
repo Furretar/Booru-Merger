@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+ body{font:14px sans-serif;margin:12px;max-width:520px}
+ label{display:block;margin:10px 0 2px}
+ input[type=text],input[type=password],input[type=number]{width:100%;box-sizing:border-box;padding:6px}
+ .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+ button{padding:6px 10px}
+ pre{background:#8882;padding:8px;white-space:pre-wrap;word-break:break-word}
+ small{color:#888}
+</style></head><body>
+<h3>Booru Merger</h3>
+<label><input type="checkbox" id="enabled"> Enabled</label>
+<label for="gelUserId">Gelbooru user ID</label>
+<input type="text" id="gelUserId" inputmode="numeric" autocomplete="off">
+<label for="gelApiKey">Gelbooru API key</label>
+<input type="password" id="gelApiKey" autocomplete="off">
+<small>Gelbooru → My Account → Options → API Access Credentials</small>
+<label for="botNames">Gelbooru uploader names of the Danbooru mirror bot</label>
+<input type="text" id="botNames">
+<label for="prefetchPages">Pages to prefetch ahead</label>
+<input type="number" id="prefetchPages" min="0" max="10">
+<label for="maxGelBatches">Max Gelbooru requests per page (100 posts each)</label>
+<input type="number" id="maxGelBatches" min="1" max="500">
+<label><input type="checkbox" id="respectBlacklist"> Apply my Danbooru blacklist to Gelbooru posts</label>
+<label><input type="checkbox" id="showStatus"> Show status chip</label>
+<div class="row">
+ <button id="save">Save</button>
+ <button id="test">Test Gelbooru</button>
+ <button id="stats">Stats</button>
+ <button id="clear">Clear cache</button>
+ <button id="resetLag">Reset lag stats</button>
+</div>
+<pre id="out"></pre>
+<script src="options.js"></script>
+</body></html>
