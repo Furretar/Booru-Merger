@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Booru Merger",
+  "version": "0.1.0",
+  "description": "Merges Gelbooru-only posts into Danbooru search results, in upload-date order, with duplicates removed.",
+  "icons": { "48": "icons/icon48.png", "128": "icons/icon128.png" },
+  "permissions": ["storage", "declarativeNetRequestWithHostAccess"],
+  "host_permissions": ["https://danbooru.donmai.us/*", "https://gelbooru.com/*", "https://*.gelbooru.com/*"],
+  "background": { "service_worker": "src/sw.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://danbooru.donmai.us/", "https://danbooru.donmai.us/posts*", "https://danbooru.donmai.us/?*"],
+      "js": ["src/compat.js", "src/engine.js", "src/content.js"],
+      "css": ["src/content.css"],
+      "run_at": "document_start"
+    }
+  ],
+  "options_ui": { "page": "options/options.html", "open_in_tab": false }
+}

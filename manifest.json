@@ -14,18 +14,19 @@
   "icons": { "48": "icons/icon.svg", "96": "icons/icon.svg" },
   "permissions": [
     "storage",
+    "declarativeNetRequestWithHostAccess",
     "https://danbooru.donmai.us/*",
     "https://gelbooru.com/*",
     "https://*.gelbooru.com/*"
   ],
   "background": {
-    "scripts": ["src/engine.js", "src/background.js"],
+    "scripts": ["src/compat.js", "src/engine.js", "src/background.js"],
     "persistent": true
   },
   "content_scripts": [
     {
       "matches": ["https://danbooru.donmai.us/", "https://danbooru.donmai.us/posts*", "https://danbooru.donmai.us/?*"],
-      "js": ["src/engine.js", "src/content.js"],
+      "js": ["src/compat.js", "src/engine.js", "src/content.js"],
       "css": ["src/content.css"],
       "run_at": "document_start"
     }

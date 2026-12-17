@@ -2,9 +2,10 @@ article.bm-gel .post-preview-container { position: relative; }
 article.bm-gel .bm-badge {
   position: absolute; top: 2px; left: 2px; pointer-events: none;
   font: bold 11px/1 sans-serif; padding: 2px 4px; border-radius: 3px;
-  background: #2a76d2; color: #fff; opacity: .85;
+  background: #006ffa; color: #fff; opacity: .85;
 }
-article.bm-gel img.post-preview-image { outline: 2px solid #2a76d2; outline-offset: -2px; }
+/* TEMPORARY: Gelbooru-logo blue (#006FFA) outline around inserted posts; remove later. */
+article.bm-gel img.post-preview-image { outline: 3px solid #006ffa; outline-offset: -3px; }
 .bm-status {
   position: fixed; right: 8px; bottom: 8px; z-index: 10000; max-width: min(90vw, 420px);
   font: 12px/1.4 sans-serif; padding: 4px 8px; border-radius: 6px; cursor: pointer;

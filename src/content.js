@@ -64,7 +64,7 @@
     const s = res.stats;
     status.set(`+${shown} Gelbooru`, `inserted ${shown}${hidden ? `, ${hidden} blacklisted` : ''}; ` +
       `${s.dups} duplicates removed of ${s.gelFetched} checked; ${s.gelRequests} gelbooru requests; ` +
-      `${s.ms} ms; lag window ${s.maxLagH} h${s.truncated ? '; search window truncated (max batches)' : ''}`);
+      `${s.ms} ms (cursor search ${s.cursorMs} ms); lag window ${s.maxLagH} h${s.truncated ? '; search window truncated (max batches)' : ''}`);
   }
 
   function article(p, sizeClass, size) {
@@ -101,7 +101,8 @@
   function loadThumb(img, src) {
     if (!src) return;
     browser.runtime.sendMessage({ type: 'thumb', url: src }).then(r => {
-      img.src = URL.createObjectURL(new Blob([r.buf], { type: r.type }));
+      if (typeof r !== 'string') throw new Error(r && r.error);
+      img.src = r;
     }).catch(() => { img.alt = 'thumbnail failed'; });
   }
 
@@ -115,7 +116,7 @@
       set(text, d, bad) {
         detail = d || '';
         el.textContent = text;
-        if (detail) { const s = document.createElement('div'); s.className = 'bm-detail'; s.textContent = detail; el.append(s); }
+        if (detail) { const s = document.createElement('div'); el.append(' '); s.className = 'bm-detail'; s.textContent = detail; el.append(s); }
         el.classList.toggle('bm-bad', !!bad);
       },
       remove() { el.remove(); },

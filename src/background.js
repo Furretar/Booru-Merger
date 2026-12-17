@@ -19,7 +19,25 @@ let settings = { ...DEFAULTS };
 let lag = new E.LagStats();
 const lagSeen = new Set();
 
+// Gelbooru thumbnails 302 to an HTML page unless the Referer is gelbooru.com (hotlink protection).
+// Requests from the extension itself (tabId -1) get that Referer; page requests are untouched.
+async function setupReferer() {
+  const dnr = browser.declarativeNetRequest;
+  if (!dnr) return;
+  try {
+    await dnr.updateSessionRules({
+      removeRuleIds: [1],
+      addRules: [{
+        id: 1, priority: 1,
+        action: { type: 'modifyHeaders', requestHeaders: [{ header: 'referer', operation: 'set', value: 'https://gelbooru.com/' }] },
+        condition: { requestDomains: ['gelbooru.com'], tabIds: [-1], resourceTypes: ['xmlhttprequest', 'other'] },
+      }],
+    });
+  } catch (e) { console.warn('referer rule', e); }
+}
+
 const ready = (async () => {
+  await setupReferer();
   const s = await browser.storage.local.get(['settings', 'lag']);
   // Optional git-ignored config.local.json (scripts/local-config.sh) pre-fills credentials.
   let local = {};
@@ -198,14 +216,16 @@ async function gelCursorAtTime(T, urgent) {
     for (const p of gelPts) {
       if (p.t >= T) { if (p.id < above.id) above = p; } else if (!below || p.id > below.id) below = p;
     }
-    if (above.t - T < 30 * 60e3 || (below && above.id - below.id <= 1500)) break;
+    // Overshooting by up to an hour only costs a few extra posts in the tagged walk.
+    if (above.t - T < 3600e3 || (below && above.id - below.id <= 300)) break;
     let guess;
     if (below && below.id < above.id) {
       guess = below.id + (above.id - below.id) * (T - below.t) / (above.t - below.t);
     } else {
       guess = above.id - (8000 / 86400e3) * (above.t - T); // ~8k posts/day until we know better
     }
-    guess = Math.max(1, Math.min(above.id - 1, Math.round(guess) + 300));
+    guess = Math.max(1, Math.round(guess) + 100);
+    if (guess >= above.id - 1) break; // can't get closer without creeping one post at a time
     const [p] = await gel({ limit: 1, tags: `id:<=${guess}` }, urgent);
     if (!p) addGelPoint(guess, -1e15);
   }
@@ -322,7 +342,9 @@ async function computePage(req, urgent) {
   const hi = await upperBound(req.tags, page, limit, posts[0].id, urgent);
   const lo = posts.length < limit ? -Infinity : last.t;
   const maxLag = lag.maxLag();
+  const tc = Date.now();
   const start = hi === Infinity ? Infinity : await gelCursorAtTime(hi + maxLag, urgent);
+  const cursorMs = Date.now() - tc;
   const walk = await walkGel(qState(tr.key), tr.gel, start, lo, urgent);
   const cands = walk.posts.filter(p => p.t >= lo && p.t < hi + maxLag);
   const pageMd5 = new Set(posts.map(p => p.md5).filter(Boolean));
@@ -334,7 +356,7 @@ async function computePage(req, urgent) {
     page: posts.map(p => ({ id: p.id, t: p.t })),
     extras,
     next: posts.length === limit ? (nextNum && +nextNum <= 1000 ? nextNum : `b${last.id}`) : null,
-    stats: { ms: Date.now() - t0, gelFetched: cands.length, gelRequests: walk.batches, dups: cls.dups,
+    stats: { ms: Date.now() - t0, cursorMs, gelFetched: cands.length, gelRequests: walk.batches, dups: cls.dups,
       inserted: extras.length, truncated: walk.truncated, maxLagH: +(maxLag / 3600e3).toFixed(1) },
   };
   return res;
@@ -361,9 +383,15 @@ function getThumb(url, urgent) {
   let p = thumbs.get(url);
   if (p) { thumbs.delete(url); thumbs.set(url, p); return p; }
   p = thumbQ(async () => {
-    const r = await fetch(url, { credentials: 'include', referrerPolicy: 'no-referrer' });
+    const r = await fetch(url, { credentials: 'include' });
+    if (!/^image\//.test(r.headers.get('content-type') || '')) throw new Error('thumb is not an image');
     if (!r.ok) throw new Error(`thumb HTTP ${r.status}`);
-    return { type: r.headers.get('content-type') || 'image/jpeg', buf: await r.arrayBuffer() };
+    // data: URL: survives Chrome's JSON messaging, and Danbooru's CSP allows data: images.
+    const type = r.headers.get('content-type') || 'image/jpeg';
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return `data:${type};base64,${btoa(bin)}`;
   }, urgent);
   p.catch(() => thumbs.delete(url));
   thumbs.set(url, p);
@@ -376,7 +404,7 @@ function clearCaches() {
   results.clear(); danPageCache.clear(); qStates.clear(); hiHints.clear(); gelTop = null;
 }
 
-browser.runtime.onMessage.addListener(async msg => {
+async function handle(msg) {
   await ready;
   switch (msg.type) {
     case 'page': {
@@ -407,4 +435,9 @@ browser.runtime.onMessage.addListener(async msg => {
     }
   }
   return undefined;
+}
+// sendResponse + return true works in both Firefox and Chrome (Chrome ignores returned promises).
+browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  handle(msg).then(sendResponse, e => sendResponse({ error: String(e && e.message || e) }));
+  return true;
 });

@@ -8,6 +8,7 @@
     "bench": "node test/bench.mjs",
     "lint": "npx --yes web-ext lint",
     "build": "npx --yes web-ext build --overwrite-dest",
+    "build:chrome": "scripts/build-chrome.sh",
     "run": "npx --yes web-ext run",
     "android": "npx --yes web-ext run -t firefox-android --adb-device"
   }
