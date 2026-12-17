@@ -69,7 +69,8 @@
 
   function article(p, sizeClass, size) {
     const a = document.createElement('article');
-    a.className = ['post-preview', 'bm-gel', ...sizeClass].join(' ');
+    // Danbooru hides previews without this class. insert() already applied the blacklist.
+    a.className = ['post-preview', 'bm-gel', 'blacklist-initialized', ...sizeClass].join(' ');
     a.dataset.bmGid = p.gid;
     a.dataset.tags = p.tags;
     a.dataset.rating = p.rating;
