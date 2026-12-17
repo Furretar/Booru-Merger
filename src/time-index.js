@@ -30,6 +30,9 @@
         if (slot >= firstDynamic) this.present.add(slot);
       }
       this.bundled = this.ids.length;
+      // Newest point that came from the shared/bundled file, before local
+      // learning. The offline fallback only fills the gap above this point.
+      this.baseTopId = this.ids.at(-1) || 0;
       for (const p of learned) this.insert(p);
     }
     position(id) {
@@ -76,6 +79,15 @@
       }
       const point = i => this.ids[i] ? {id:this.ids[i], t:this.times[i]} : null;
       return {below:point(lo - 1), above:point(lo)};
+    }
+    // Offline fallback: one sample every `stride` IDs between the newest post
+    // and the newest point in the shared file. Returns null when caught up.
+    nextFallback(topId, stride = 1000) {
+      if (!Number.isSafeInteger(topId) || topId < 1) return null;
+      for (let id = Math.floor(topId / stride) * stride; id > this.baseTopId; id -= stride) {
+        if (!this.known(block(id))) return id;
+      }
+      return null;
     }
     next(topId) {
       const last = Math.floor(topId / WIDTH) - 1;

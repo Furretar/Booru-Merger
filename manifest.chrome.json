@@ -5,7 +5,7 @@
   "description": "Merges Gelbooru-only posts into Danbooru search results, in upload-date order, with duplicates removed.",
   "icons": { "48": "icons/icon48.png", "128": "icons/icon128.png" },
   "permissions": ["storage", "alarms", "declarativeNetRequestWithHostAccess"],
-  "host_permissions": ["https://danbooru.donmai.us/*", "https://gelbooru.com/*", "https://*.gelbooru.com/*"],
+  "host_permissions": ["https://danbooru.donmai.us/*", "https://gelbooru.com/*", "https://*.gelbooru.com/*", "https://raw.githubusercontent.com/*"],
   "background": { "service_worker": "src/sw.js" },
   "content_scripts": [
     {

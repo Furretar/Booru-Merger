@@ -17,7 +17,8 @@
     "declarativeNetRequestWithHostAccess",
     "https://danbooru.donmai.us/*",
     "https://gelbooru.com/*",
-    "https://*.gelbooru.com/*"
+    "https://*.gelbooru.com/*",
+    "https://raw.githubusercontent.com/*"
   ],
   "background": {
     "scripts": ["src/compat.js", "src/engine.js", "src/time-index.js", "src/background.js"],

@@ -3,6 +3,8 @@
 const E = globalThis.BMEngine;
 const DAN = 'https://danbooru.donmai.us';
 const GEL = 'https://gelbooru.com/index.php';
+// Shared ID/date table in the GitHub repo, refreshed by scripts/gel-index.mjs.
+const GITHUB_DB_URL = 'https://raw.githubusercontent.com/Furretar/Booru-Merger/main/src/gel-times.bin';
 
 const DEFAULTS = {
   enabled: true,
@@ -55,7 +57,7 @@ browser.storage.onChanged.addListener((ch, area) => {
   if (area === 'local' && ch.settings) {
     settings = { ...DEFAULTS, ...(ch.settings.newValue || {}) };
     clearCaches();
-    scheduleIndex();
+    if (indexSetting()) tickIndex(); else if (browser.alarms) browser.alarms.clear(INDEX_ALARM);
   }
 });
 
@@ -130,11 +132,13 @@ async function gel(params, urgent) {
 const TTL = { a: 7 * 86400e3, d: 30 * 86400e3, n: 2 * 86400e3 };
 const md5Mem = new Map();
 const dbP = new Promise((res, rej) => {
-  const r = indexedDB.open('booru-merger', 3);
-  r.onupgradeneeded = event => {
-    if (event.oldVersion < 1) r.result.createObjectStore('md5');
-    if (event.oldVersion < 2) r.result.createObjectStore('previewHashes');
-    r.result.createObjectStore('times');
+  const r = indexedDB.open('booru-merger', 4);
+  r.onupgradeneeded = () => {
+    const db = r.result;
+    if (!db.objectStoreNames.contains('md5')) db.createObjectStore('md5');
+    if (!db.objectStoreNames.contains('previewHashes')) db.createObjectStore('previewHashes');
+    if (!db.objectStoreNames.contains('times')) db.createObjectStore('times');
+    if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
   };
   r.onsuccess = () => res(r.result);
   r.onerror = () => rej(r.error);
@@ -201,18 +205,70 @@ async function resolveMd5(md5s, urgent) {
   return out;
 }
 
-// ---------- bundled time index + local incremental updates ----------
-const timeIndex = (async () => {
+// ---------- time index: bundled seed + shared GitHub copy + local learning ----------
+let indexObj = null;
+let indexInit = null;
+let githubOk = null; // null until the first sync attempt; false enables the slow fallback
+let githubError = '';
+let lastSync = 0;
+let syncing = null;
+
+async function loadLearned() {
   const db = await dbP;
-  const learned = db ? await new Promise(resolve => {
+  if (!db) return [];
+  return new Promise(resolve => {
     const r = db.transaction('times').objectStore('times').getAll();
     r.onsuccess = () => resolve(r.result);
     r.onerror = () => resolve([]);
-  }) : [];
-  const res = await fetch(browser.runtime.getURL('src/gel-times.bin'));
-  if (!res.ok) throw Error('Missing time index');
-  return new BMTimeIndex(await res.arrayBuffer(), learned);
-})().catch(() => new BMTimeIndex(new ArrayBuffer(0)));
+  });
+}
+
+function getIndex() {
+  if (!indexInit) {
+    indexInit = (async () => {
+      const learned = await loadLearned();
+      const cached = (await idbGetMany(['db'], 'meta'))[0];
+      if (cached?.bytes) {
+        try { indexObj = new BMTimeIndex(cached.bytes, learned); return indexObj; } catch { /* fall through */ }
+      }
+      const res = await fetch(browser.runtime.getURL('src/gel-times.bin'));
+      if (!res.ok) throw Error('Missing time index');
+      indexObj = new BMTimeIndex(await res.arrayBuffer(), learned);
+      return indexObj;
+    })().catch(() => { indexObj = new BMTimeIndex(new ArrayBuffer(0)); return indexObj; });
+  }
+  return indexInit.then(() => indexObj);
+}
+
+// Read the updated table from GitHub instead of polling Gelbooru. The
+// conditional request skips the ~775 KB download when nothing changed.
+async function syncIndex() {
+  await ready;
+  if (syncing) return syncing;
+  syncing = (async () => {
+    lastSync = Date.now();
+    try {
+      const meta = (await idbGetMany(['db'], 'meta'))[0];
+      const headers = {};
+      if (meta?.etag) headers['If-None-Match'] = meta.etag;
+      const res = await fetch(GITHUB_DB_URL, { headers, cache: 'no-store', signal: AbortSignal.timeout(15000) });
+      if (res.status === 304) { githubOk = true; githubError = ''; return 'unchanged'; }
+      if (!res.ok) throw Error(`GitHub HTTP ${res.status}`);
+      const bytes = await res.arrayBuffer();
+      const learned = await loadLearned();
+      const next = new BMTimeIndex(bytes, learned);
+      indexObj = next;
+      await idbPutMany([['db', { bytes, etag: res.headers.get('etag') || '' }]], 'meta');
+      githubOk = true; githubError = '';
+      return 'updated';
+    } catch (e) {
+      githubOk = false;
+      githubError = String(e.message || e);
+      return 'offline';
+    }
+  })().finally(() => { syncing = null; });
+  return syncing;
+}
 
 let gelTop = null;
 async function gelNewest(urgent) {
@@ -224,7 +280,7 @@ async function gelNewest(urgent) {
 }
 
 async function rememberTimes(posts) {
-  const index = await timeIndex;
+  const index = await getIndex();
   const writes = [];
   for (const p of posts) {
     const point = index.learn(p.gid, p.t);
@@ -251,17 +307,17 @@ async function fetchSample(id, urgent) {
   return prev;
 }
 
-// Warm only the two adjacent blocks for a page the user actually opened.
-// gel() records these samples in the same persistent index used by cursor lookups.
+// Offline fallback: warm the two adjacent blocks (100 IDs either side) for a
+// page the user actually opened. Skipped while GitHub supplies the table.
 async function warmNeighbors(id) {
-  if (!id || !settings.enabled) return;
-  const index = await timeIndex;
+  if (!id || !settings.enabled || githubOk !== false) return;
+  const index = await getIndex();
   const newest = Math.max(id, gelTop?.id || 0, index.ids.at(-1) || 0);
   await Promise.allSettled(index.neighbors(id, newest).map(n => sampleAt(n, false)));
 }
 
 async function gelCursorAtTime(T, urgent) {
-  const index = await timeIndex;
+  const index = await getIndex();
   let {below, above} = index.bounds(T);
   if (!above) {
     above = await gelNewest(urgent);
@@ -283,61 +339,80 @@ async function gelCursorAtTime(T, urgent) {
 
 const INDEX_ALARM = 'update-gel-times';
 let updating = false;
-const canUpdate = () => settings.enabled && settings.updateIndex && settings.gelApiKey && settings.gelUserId;
+const indexSetting = () => settings.enabled && settings.updateIndex;
 
-async function scheduleIndex(minutes = 1) {
+async function scheduleIndex(minutes = 30) {
   if (!browser.alarms) return;
-  if (!canUpdate()) { await browser.alarms.clear(INDEX_ALARM); return; }
+  if (!indexSetting()) { await browser.alarms.clear(INDEX_ALARM); return; }
   const alarm = await browser.alarms.get(INDEX_ALARM);
   if (alarm?.periodInMinutes === minutes) return;
-  await browser.alarms.create(INDEX_ALARM, {delayInMinutes:minutes, periodInMinutes:minutes});
+  await browser.alarms.create(INDEX_ALARM, { delayInMinutes: minutes, periodInMinutes: minutes });
 }
 
-async function updateIndex() {
-  await ready;
-  if (updating || !canUpdate() || !(await dbP)) return;
-  updating = true;
-  let delay = 1;
-  try {
-    const index = await timeIndex;
-    const top = await gelNewest(false);
-    const deadline = Date.now() + 24000;
-    for (let i = 0; i < 20 && Date.now() < deadline && canUpdate(); i++) {
-      const slot = index.next(top.id);
-      if (slot === null) { delay = 30; break; }
-      const p = await sampleAt((slot + 1) * 100, false);
+// Offline fallback: sample one ID every 1000 between the newest post and the
+// newest point in the last downloaded table, at most 5 requests per minute.
+async function fallbackIndex() {
+  if (!settings.gelApiKey || !settings.gelUserId) return;
+  const index = await getIndex();
+  const top = await gelNewest(false);
+  const deadline = Date.now() + 45000;
+  for (let i = 0; i < 5 && Date.now() < deadline && indexSetting() && githubOk === false; i++) {
+    const target = index.nextFallback(top.id);
+    if (target === null) break;
+    try {
+      const p = await sampleAt(target, false);
+      const slot = Math.floor((target - 1) / 100);
       if (p.gid <= slot * 100) {
-        const empty = {slot};
+        const empty = { slot };
         index.insert(empty);
-        await idbPutMany([[slot,empty]], 'times');
+        await idbPutMany([[slot, empty]], 'times');
       }
-      await new Promise(resolve => setTimeout(resolve, 1000));
+    } catch { break; }
+    if (i < 4) await new Promise(resolve => setTimeout(resolve, 6000));
+  }
+}
+
+async function tickIndex() {
+  await ready;
+  if (updating || !indexSetting() || !(await dbP)) return;
+  updating = true;
+  let minutes = 30;
+  try {
+    await syncIndex();
+    if (githubOk === false) {
+      minutes = 1;
+      await fallbackIndex();
     }
   } catch {
-    delay = 30; // Stop on errors, including throttling. Resume on the next alarm.
+    minutes = 1;
   } finally {
     updating = false;
-    await scheduleIndex(delay);
+    await scheduleIndex(minutes);
   }
 }
 
 if (browser.alarms) {
   browser.alarms.onAlarm.addListener(alarm => {
-    if (alarm.name === INDEX_ALARM) return updateIndex();
+    if (alarm.name === INDEX_ALARM) return tickIndex();
   });
   ready.then(async () => {
-    if (!(await browser.alarms.get(INDEX_ALARM))) await scheduleIndex();
+    if (!indexSetting()) { await browser.alarms.clear(INDEX_ALARM); return; }
+    // Immediate sync on startup/worker wake; also arms the recurring alarm.
+    tickIndex();
   });
 }
 
 async function indexStats() {
-  const index = await timeIndex;
+  const index = await getIndex();
   const newestId = Math.max(gelTop?.id || 0, index.ids.at(-1) || 0);
   const lastComplete = Math.floor(newestId / 100);
   let remaining = 0;
   for (let i = index.firstDynamic; i < lastComplete; i++) if (!index.present.has(i)) remaining++;
   return { bundled:index.bundled, learned:index.ids.length - index.bundled,
-    newestId, remaining, updating };
+    newestId, remaining, updating,
+    source: githubOk === true ? 'github' : githubOk === false ? 'gelbooru-fallback' : 'pending',
+    lastSync: lastSync ? new Date(lastSync).toISOString() : null,
+    baseTopId: index.baseTopId, githubError: githubError || undefined };
 }
 
 // ---------- per-query Gelbooru coverage ----------
@@ -531,8 +606,10 @@ async function handle(msg) {
       if (!settings.enabled) return { disabled: true, reason: 'Disabled in settings' };
       try {
         const res = await getPage(msg.req, true);
-        // Return the visible page immediately. Let next-page searches reuse both anchors.
-        warmNeighbors(res.anchor).finally(() => prefetch(msg.req, res, +settings.prefetchPages || 0));
+        // Return the visible page immediately. Network warm-up only runs in the
+        // GitHub-offline fallback; otherwise searches are the only Gelbooru calls.
+        if (githubOk === false) warmNeighbors(res.anchor).finally(() => prefetch(msg.req, res, +settings.prefetchPages || 0));
+        else prefetch(msg.req, res, +settings.prefetchPages || 0);
         return { ...res, settings: { respectBlacklist: settings.respectBlacklist, showStatus: settings.showStatus } };
       } catch (e) {
         return { error: String(e.message || e), settings: { showStatus: settings.showStatus } };

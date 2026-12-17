@@ -30,12 +30,20 @@ slot after the historical snapshot. Rebuild Chrome after changing the seed.
 
 ## Browser updates
 
-The local IndexedDB supplement survives cache clears. New searches also
-contribute samples. Background updates sample the latest 32 complete slots,
-then bisect the largest gap with newer gaps first. The alarm runs each minute
-while catching up and every 30 minutes when caught up or after an error.
-Disable background updates in Options to use search-driven learning alone.
-Browser suspension can delay collection.
+The extension reads the updated table from
+`https://raw.githubusercontent.com/Furretar/Booru-Merger/main/src/gel-times.bin`
+on startup and every 30 minutes, using a conditional request (ETag) so an
+unchanged file costs no body download. The downloaded table is cached in
+IndexedDB. Commit an updated `src/gel-times.bin` to `main` to publish it.
+
+Offline fallback (GitHub unreachable or returning an error): the extension
+skips background collection while searches only contribute local samples and
+warms the two 100-ID-spaced anchors either side of each opened search. Once
+per minute it samples at most five points on a 1000-ID stride between the
+newest Gelbooru post and the newest point in the last shared table, and keeps
+retrying GitHub each minute. A successful sync returns to 30-minute checks.
+Disable the sync in Options to use search-driven learning alone. Browser
+suspension can delay fallback collection.
 
 Out-of-order samples are skipped to preserve binary search ordering. IDs
 and dates can be out of order, particularly around historical bulk imports.

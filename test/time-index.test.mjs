@@ -70,6 +70,23 @@ test('adjacent samples at +/-100 cover navigation on either side after restart',
   }
 });
 
+test('offline fallback steps by 1000 IDs down to the newest shared point', () => {
+  const bytes = pack([[5400,54]]);
+  const i = new Index(bytes, [], 0);
+  const learned = i.learn(9000, 90);
+  const restored = new Index(bytes, [learned], 0);
+  assert.equal(restored.baseTopId, 5400);
+  assert.equal(restored.nextFallback(9600), 8000); // 9000 already learned
+  restored.learn(8000, 80);
+  assert.equal(restored.learn(8000, 80), undefined);
+  assert.equal(restored.nextFallback(9600), 7000);
+  restored.learn(6000, 60);
+  assert.equal(restored.nextFallback(9600), 7000);
+  assert.equal(restored.nextFallback(5400), null);
+  restored.learn(5000, 50);
+  assert.equal(restored.nextFallback(9600), 7000); // never below the shared table
+});
+
 test('skip unavailable IDs and blocks already covered by nearby posts', () => {
   const i = new Index(pack([[51,5],[284,28],[330,33],[713,71]]));
   assert.deepEqual(i.neighbors(51,713), [151]);

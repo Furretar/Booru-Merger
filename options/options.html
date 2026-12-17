@@ -24,8 +24,8 @@
 <input type="number" id="maxGelBatches" min="1" max="500">
 <label><input type="checkbox" id="respectBlacklist"> Apply my Danbooru blacklist to Gelbooru posts</label>
 <label><input type="checkbox" id="showStatus"> Show status chip</label>
-<label><input type="checkbox" id="updateIndex"> Update the date index in the background</label>
-<small>Up to 20 samples per minute while catching up. Stats shows progress. The index contains only post IDs and dates.</small>
+<label><input type="checkbox" id="updateIndex"> Sync the date index from GitHub</label>
+<small>Downloads the shared ID/date table from Furretar/Booru-Merger. If GitHub is unreachable, it falls back to learning 100 IDs either side of searches and slowly sampling every 1000 IDs from Gelbooru. The index contains only post IDs and dates.</small>
 <div class="row">
  <button id="save">Save</button>
  <button id="test">Test Gelbooru</button>
