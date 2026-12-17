@@ -212,5 +212,49 @@
     };
   }
 
-  root.BMEngine = { translateQuery, parseGelDate, normGelPost, LagStats, classify, placeExtras, compileBlacklist };
+  // Match the complete JPEG payload, ignoring only JFIF density units and X/Y density.
+  // The first 18 bytes occupy exactly 24 base64 characters. No pixel decode needed.
+  function previewKey(data) {
+    const prefix = 'data:image/jpeg;base64,';
+    if (!data.startsWith(prefix + '/9j/4AAQSkZJRgAB') || data.length <= prefix.length + 24) return data;
+    const start = prefix.length;
+    return atob(data.slice(start, start + 24)).slice(0, 13) + data.slice(start + 24);
+  }
+
+  // Only compare stills of identical original dimensions. Prefer visible Danbooru
+  // mirrors, then the first extra in timeline order, regardless of fetch order.
+  async function filterPreviews(extras, mirrors, load) {
+    const size = p => p.preview && p.w > 0 && p.h > 0 && /\.(png|jpe?g)(?:\?|$)/i.test(p.file)
+      ? p.w + 'x' + p.h : null;
+    const groups = new Map();
+    for (const p of extras) {
+      const key = size(p);
+      if (!key) continue;
+      if (!groups.has(key)) groups.set(key, { items: [], refs: [] });
+      groups.get(key).items.push(p);
+    }
+    // Bound extra network traffic on searches with thousands of common-size posts.
+    let budget = 24;
+    for (const p of mirrors) {
+      const group = groups.get(size(p));
+      if (group && budget > 0) { group.refs.push(p); budget--; }
+    }
+    const drop = new Set();
+    await Promise.all([...groups.values()].map(async ({ items, refs }) => {
+      if (items.length + refs.length < 2) return;
+      const posts = refs.concat(items);
+      const keys = await Promise.all(posts.map(async p => {
+        try { return previewKey(await load(p.preview)); } catch { return null; }
+      }));
+      const seen = new Set();
+      keys.forEach((key, i) => {
+        if (!key) return;
+        if (i >= refs.length && seen.has(key)) drop.add(posts[i]);
+        seen.add(key);
+      });
+    }));
+    return extras.filter(p => !drop.has(p));
+  }
+
+  root.BMEngine = { filterPreviews, translateQuery, parseGelDate, normGelPost, LagStats, classify, placeExtras, compileBlacklist };
 })(typeof globalThis !== 'undefined' ? globalThis : this);

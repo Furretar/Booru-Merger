@@ -351,7 +351,16 @@ async function computePage(req, urgent) {
   const status = await resolveMd5([...new Set(cands.map(p => p.md5).filter(m => m && !pageMd5.has(m)))], urgent);
   learnLag(cands, status);
   const cls = E.classify(cands, pageMd5, status, botSet(), lag);
-  const extras = cls.unique.filter(x => x.e >= lo && x.e < hi);
+  const pending = cls.unique.filter(x => x.e >= lo && x.e < hi);
+  const mirrors = cands.filter(p => pageMd5.has(p.md5) || status.get(p.md5)?.del === false);
+  // Keep the MD5-only result if the image CDN stalls.
+  let timer;
+  const extras = await Promise.race([
+    E.filterPreviews(pending, mirrors, url => getThumb(url, urgent)),
+    new Promise(resolve => { timer = setTimeout(() => resolve(pending), 1500); }),
+  ]);
+  clearTimeout(timer);
+  cls.dups += pending.length - extras.length;
   const res = {
     page: posts.map(p => ({ id: p.id, t: p.t })),
     extras,

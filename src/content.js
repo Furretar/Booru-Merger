@@ -82,7 +82,9 @@
     link.href = `https://gelbooru.com/index.php?page=post&s=view&id=${p.gid}`;
     link.rel = 'noreferrer';
     const img = document.createElement('img');
-    img.className = 'post-preview-image';
+    // Danbooru binds its /posts/:id tooltip to .post-preview-image. Use native title here.
+    img.className = 'bm-image';
+    img.style.maxHeight = size + 'px';
     img.alt = `gelbooru #${p.gid}`;
     img.title = `${p.tags} rating:${p.rating} score:${p.score}`;
     img.draggable = false;

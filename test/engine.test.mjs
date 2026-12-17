@@ -68,3 +68,24 @@ test('blacklist', () => {
   assert.equal(f(p('cat_ears')), true);
   assert.equal(f(p('solo')), false);
 });
+
+test('preview duplicates ignore JFIF density only and prefer a visible mirror', async () => {
+  const jpeg = (dpi, pixel) => 'data:image/jpeg;base64,' + Buffer.from([
+    255,216,255,224,0,16,74,70,73,70,0,1,1,1,0,dpi,0,dpi,0,0,pixel,255,217,
+  ]).toString('base64');
+  const post = preview => ({ w: 1685, h: 2045, file: 'a.png', preview });
+  const a = post(jpeg(72, 20)), b = post(jpeg(96, 20)), c = post(jpeg(96, 21));
+  assert.deepEqual(await E.filterPreviews([a, b, c], [], x => x), [a, c]);
+  assert.deepEqual(await E.filterPreviews([b, c], [a], x => x), [c]);
+});
+
+test('skip unrelated sizes and videos, retain failed comparisons', async () => {
+  const p = { w: 100, h: 200, file: 'a.jpg', preview: 'a' };
+  const other = [{ ...p, w: 200 }, { ...p, file: 'b.webm' }];
+  let calls = 0;
+  const load = () => { calls++; throw new Error('offline'); };
+  assert.deepEqual(await E.filterPreviews([p], other, load), [p]);
+  assert.equal(calls, 0);
+  assert.deepEqual(await E.filterPreviews([p], [p], load), [p]);
+  assert.equal(calls, 2);
+});

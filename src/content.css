@@ -4,8 +4,9 @@ article.bm-gel .bm-badge {
   font: bold 11px/1 sans-serif; padding: 2px 4px; border-radius: 3px;
   background: #006ffa; color: #fff; opacity: .85;
 }
+article.bm-gel img.bm-image { max-width: 100%; width: auto; height: auto; border: 2px solid transparent; }
 /* TEMPORARY: Gelbooru-logo blue (#006FFA) outline around inserted posts; remove later. */
-article.bm-gel img.post-preview-image { outline: 3px solid #006ffa; outline-offset: -3px; }
+article.bm-gel img.bm-image { outline: 3px solid #006ffa; outline-offset: -3px; }
 .bm-status {
   position: fixed; right: 8px; bottom: 8px; z-index: 10000; max-width: min(90vw, 420px);
   font: 12px/1.4 sans-serif; padding: 4px 8px; border-radius: 6px; cursor: pointer;
