@@ -21,7 +21,14 @@ const lagSeen = new Set();
 
 const ready = (async () => {
   const s = await browser.storage.local.get(['settings', 'lag']);
+  // Optional git-ignored config.local.json (scripts/local-config.sh) pre-fills credentials.
+  let local = {};
+  try { local = await (await fetch(browser.runtime.getURL('config.local.json'))).json(); } catch { /* none */ }
   settings = { ...DEFAULTS, ...(s.settings || {}) };
+  if (!settings.gelApiKey && !settings.gelUserId && local.gelApiKey) {
+    settings.gelApiKey = local.gelApiKey; settings.gelUserId = String(local.gelUserId || '');
+    await browser.storage.local.set({ settings });
+  }
   if (s.lag) lag = new E.LagStats(s.lag);
 })();
 

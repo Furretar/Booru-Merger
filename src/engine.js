@@ -124,10 +124,11 @@
       return s[Math.min(s.length - 1, Math.floor(p * s.length))];
     }
     get count() { return this.buf.length; }
-    median() { return this.count ? this.q(0.5) : 6 * 3600e3; }
-    // How far after a Danbooru upload its Gelbooru mirror can appear. Conservative until enough samples.
+    median() { return this.count ? this.q(0.5) : 30 * 60e3; }
+    // How far after a Danbooru upload its Gelbooru mirror can appear. Measured 2026-12: median 10-30 min,
+    // max ~50 min, so 6 h is a safe guess until enough samples exist.
     maxLag() {
-      if (this.count < 50) return 3 * 86400e3;
+      if (this.count < 50) return 6 * 3600e3;
       return Math.min(30 * 86400e3, Math.max(2 * 3600e3, this.q(0.99) * 1.25 + 3600e3));
     }
     toJSON() { return { buf: this.buf, i: this.i }; }
@@ -149,7 +150,7 @@
     const offsets = [];
     const seen = new Set();
     let dups = 0;
-    const med = lag ? lag.median() : 6 * 3600e3;
+    const med = lag ? lag.median() : 30 * 60e3;
     for (const p of gel) {
       if (!p.md5 || seen.has(p.md5)) continue;
       seen.add(p.md5);

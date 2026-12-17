@@ -24,7 +24,7 @@ test('parseGelDate', () => {
 
 test('LagStats', () => {
   const l = new E.LagStats();
-  assert.equal(l.maxLag(), 3 * 86400e3);
+  assert.equal(l.maxLag(), 6 * 3600e3);
   for (let i = 0; i < 100; i++) l.add(i * 60e3);
   assert.ok(Math.abs(l.median() - 50 * 60e3) < 2 * 60e3);
   assert.equal(l.maxLag(), 99 * 60e3 * 1.25 + 3600e3); // p99 * 1.25 + 1h

@@ -6,7 +6,9 @@ ordered by upload date. Clicking an inserted post (blue **G** badge) opens it on
 ## Setup
 1. `about:debugging` → Load Temporary Add-on → `manifest.json` (or `npm run build` and install the zip).
    Android: `npm run android -- <adb-device-id>` (Firefox Nightly, USB/remote debugging on).
-2. Add-on options: enter your Gelbooru **user ID** and **API key** (Gelbooru → My Account → Options).
+2. Add-on options: enter your Gelbooru **user ID** and **API key** (Gelbooru → My Account → Options),
+   or run `scripts/local-config.sh` before loading to pre-fill them from the NixOS secrets
+   (writes the git-ignored `config.local.json`; don't publish a build containing it).
    Press **Test Gelbooru**. If it reports "Not JSON", open gelbooru.com once to pass Cloudflare.
 
 ## How it works
@@ -21,8 +23,9 @@ ordered by upload date. Clicking an inserted post (blue **G** badge) opens it on
   A post uploaded to Gelbooru by a user goes at its Gelbooru upload time. A post from the bot that
   Danbooru doesn't know goes at the Gelbooru upload time minus the median lag.
 - **Mirror lag is measured, not guessed.** Every md5 match gives one sample (Gelbooru time − Danbooru time).
-  The rolling p99 sets how far ahead of a Danbooru page's dates Gelbooru is searched. Until there are
-  50 samples it assumes 3 days, and the first page load calibrates from the newest 100 Gelbooru posts.
+  The rolling p99 sets how far ahead of a Danbooru page's dates Gelbooru is searched (measured Dec 2026:
+  median 10–30 min, max ~50 min; 98% md5 match, ~3% deleted on Danbooru). Until there are
+  50 samples it assumes 6 h, and the first page load calibrates from the newest 100 Gelbooru posts.
   The options page (**Stats**) shows median/p90/p99.
 - **Deep pages.** The Gelbooru post id for a given time is found by interpolation search over sampled
   (id, time) points, then the tagged search walks down with `id:<cursor` (no `pid` depth limit). Fetched
