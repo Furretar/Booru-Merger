@@ -235,12 +235,29 @@ async function rememberTimes(posts) {
 
 // Direct ID lookups are much faster than range queries. A deleted sample
 // boundary needs a range query to find its nearest surviving predecessor.
-async function sampleAt(id, urgent) {
+const pendingSamples = new Map();
+function sampleAt(id, urgent) {
+  if (!pendingSamples.has(id)) {
+    pendingSamples.set(id, fetchSample(id, urgent).finally(() => pendingSamples.delete(id)));
+  }
+  return pendingSamples.get(id);
+}
+
+async function fetchSample(id, urgent) {
   const [exact] = await gel({id, limit:1}, urgent);
   if (exact?.gid === id) return exact;
   const [prev] = await gel({tags:'id:<=' + id, limit:1}, urgent);
   if (!prev || prev.gid > id) throw Error('No valid Gelbooru index sample');
   return prev;
+}
+
+// Warm only the two adjacent blocks for a page the user actually opened.
+// gel() records these samples in the same persistent index used by cursor lookups.
+async function warmNeighbors(id) {
+  if (!id || !settings.enabled) return;
+  const index = await timeIndex;
+  const newest = Math.max(id, gelTop?.id || 0, index.ids.at(-1) || 0);
+  await Promise.allSettled(index.neighbors(id, newest).map(n => sampleAt(n, false)));
 }
 
 async function gelCursorAtTime(T, urgent) {
@@ -454,6 +471,7 @@ async function computePage(req, urgent) {
   });
   cls.dups += pending.length - extras.length;
   const res = {
+    anchor: Number.isFinite(start) ? start - 1 : walk.posts[0]?.gid,
     page: posts.map(p => ({ id: p.id, t: p.t })),
     extras,
     next: posts.length === limit ? (nextNum && +nextNum <= 1000 ? nextNum : `b${last.id}`) : null,
@@ -513,7 +531,8 @@ async function handle(msg) {
       if (!settings.enabled) return { disabled: true, reason: 'Disabled in settings' };
       try {
         const res = await getPage(msg.req, true);
-        prefetch(msg.req, res, +settings.prefetchPages || 0);
+        // Return the visible page immediately. Let next-page searches reuse both anchors.
+        warmNeighbors(res.anchor).finally(() => prefetch(msg.req, res, +settings.prefetchPages || 0));
         return { ...res, settings: { respectBlacklist: settings.respectBlacklist, showStatus: settings.showStatus } };
       } catch (e) {
         return { error: String(e.message || e), settings: { showStatus: settings.showStatus } };

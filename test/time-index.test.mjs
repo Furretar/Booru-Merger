@@ -56,3 +56,29 @@ test('bundled index brackets the former b5000000 timeout locally', () => {
   assert.ok(above.id - below.id <= 200);
   assert.ok(above.id > 6763000 && above.id < 6764000);
 });
+
+test('adjacent samples at +/-100 cover navigation on either side after restart', () => {
+  const bytes = pack([[100,10],[547,55],[1000,100]]);
+  const i = new Index(bytes, [], 0);
+  assert.deepEqual(i.neighbors(547,1000), [447,647]);
+  const learned = [i.learn(447,45000), i.learn(647,65000)];
+  const restored = new Index(bytes,learned,0);
+  assert.deepEqual(restored.neighbors(547,1000), []);
+  for (const t of [50000,60000]) {
+    const {below,above} = restored.bounds(t);
+    assert.equal(above.id - below.id,100);
+  }
+});
+
+test('skip unavailable IDs and blocks already covered by nearby posts', () => {
+  const i = new Index(pack([[51,5],[284,28],[330,33],[713,71]]));
+  assert.deepEqual(i.neighbors(51,713), [151]);
+  assert.deepEqual(i.neighbors(284,713), [184]);
+  assert.deepEqual(i.neighbors(713,713), [613]);
+  assert.deepEqual(i.neighbors(undefined,713), []);
+  // Fill an old gap without duplicating an existing historical block.
+  assert.equal(i.learn(283,27000),undefined);
+  const p = i.learn(184,18000);
+  assert.equal(p.id,184);
+  assert.deepEqual(i.neighbors(284,713), []);
+});

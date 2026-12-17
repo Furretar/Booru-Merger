@@ -32,22 +32,37 @@
       this.bundled = this.ids.length;
       for (const p of learned) this.insert(p);
     }
-    insert({slot, id, t}) {
-      if (this.present.has(slot)) return;
-      this.present.add(slot);
-      if (!id) return; // confirmed empty range
+    position(id) {
       let lo = 0, hi = this.ids.length;
       while (lo < hi) {
         const m = (lo + hi) >>> 1;
         if (this.ids[m] < id) lo = m + 1; else hi = m;
       }
+      return lo;
+    }
+    known(slot) {
+      if (this.present.has(slot)) return true;
+      if (slot >= this.firstDynamic) return false;
+      // Historical slots are packed in the sorted arrays, not in present.
+      return this.ids[this.position(slot * WIDTH + 1)] <= (slot + 1) * WIDTH;
+    }
+    neighbors(id, newest) {
+      if (!Number.isSafeInteger(id) || id < 1) return [];
+      return [id - WIDTH, id + WIDTH].filter(n =>
+        n > 0 && n <= newest && !this.known(block(n)));
+    }
+    insert({slot, id, t}) {
+      if (this.known(slot)) return;
+      this.present.add(slot);
+      if (!id) return; // confirmed empty range
+      const lo = this.position(id);
       if (t < this.times[lo - 1] || t > this.times[lo]) return;
       this.ids.splice(lo, 0, id);
       this.times.splice(lo, 0, t);
     }
     learn(id, t) {
       const slot = block(id);
-      if (slot < this.firstDynamic || this.present.has(slot) || !Number.isFinite(t)) return;
+      if (this.known(slot) || !Number.isFinite(t)) return;
       const p = { slot, id, t };
       this.insert(p);
       return p;
