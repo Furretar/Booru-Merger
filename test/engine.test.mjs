@@ -89,3 +89,43 @@ test('skip unrelated sizes and videos, retain failed comparisons', async () => {
   assert.deepEqual(await E.filterPreviews([p], [p], load), [p]);
   assert.equal(calls, 2);
 });
+
+const still = (id, attrs = {}) => ({
+  md5: String(id), file: 'a.png', preview: String(id), w: 100, h: 100, ...attrs,
+});
+
+test('rank mirror candidates globally before the 24-download limit', async () => {
+  const item = still('item', { source: 'url', tags: 'cat ball', t: 1000 });
+  const refs = Array.from({ length: 30 }, (_, i) => still(i, { tags: 'other', t: 1e9 }));
+  refs.push(still('near', { t: 1000 }), still('tags', { tags: 'cat ball' }),
+    still('source', { source: 'url' }));
+  const calls = [];
+  const result = await E.filterPreviews([item], refs, id => { calls.push(id); return id; });
+  assert.deepEqual(result, [item]); // metadata alone never removes a post
+  assert.equal(calls.length, 25);
+  assert.deepEqual(calls.slice(0, 4), ['item', 'source', 'near', 'tags']);
+});
+
+test('reuse persistent fingerprints across URL changes, skip unrelated downloads', async () => {
+  const db = new Map();
+  const cache = {
+    read: async keys => keys.map(k => db.get(k)),
+    write: async rows => rows.forEach(([k,v]) => db.set(k,v)),
+  };
+  const a = still('a'), b = still('b');
+  assert.deepEqual(await E.filterPreviews([a], [b], () => 'same', cache), []);
+  assert.equal(db.size, 2);
+  assert.equal(db.get('a').length, 16);
+  let loads = 0;
+  const result = await E.filterPreviews([{ ...a, preview: 'new' }], [still('c'), b],
+    () => { loads++; }, cache);
+  assert.deepEqual(result, []);
+  assert.equal(loads, 0);
+});
+
+test('retain confirmed duplicates when another preview stalls', async () => {
+  const a = still('a'), b = still('b'), c = still('c');
+  const cache = { read: async keys => keys.map(k => k === 'c' ? undefined : 'match') };
+  const result = await E.filterPreviews([a, c], [b], () => new Promise(() => {}), cache, 10);
+  assert.deepEqual(result, [c]);
+});

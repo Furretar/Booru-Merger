@@ -91,6 +91,7 @@
       gid: +p.id,
       md5: String(p.md5 || '').toLowerCase(),
       t: parseGelDate(p.created_at),
+      source: String(p.source || '').trim(),
       owner: String(p.owner || '').toLowerCase(),
       tags: String(p.tags || '').trim(),
       rating: RATING_TO_DAN[p.rating] || 'q',
@@ -221,38 +222,99 @@
     return atob(data.slice(start, start + 24)).slice(0, 13) + data.slice(start + 24);
   }
 
-  // Only compare stills of identical original dimensions. Prefer visible Danbooru
-  // mirrors, then the first extra in timeline order, regardless of fetch order.
-  async function filterPreviews(extras, mirrors, load) {
+  // Persist only 128 bits of SHA-256 over the density-normalized preview.
+  async function previewHash(data) {
+    const bytes = new TextEncoder().encode(previewKey(data));
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return String.fromCharCode(...new Uint8Array(digest, 0, 16));
+  }
+
+  const words = p => (p.tags || '').split(/\s+/).filter(Boolean);
+
+  // Index the whole dimension group once, avoiding pairwise tag comparisons.
+  // Scores only order downloads. Only a matching fingerprint removes a post.
+  function ranker(items) {
+    const sources = new Set(items.map(p => p.source).filter(Boolean));
+    const tags = new Set(items.flatMap(words));
+    const times = items.map(p => p.t).filter(Number.isFinite).sort((a, b) => a - b);
+    return p => {
+      let lo = 0, hi = times.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (times[mid] < p.t) lo = mid + 1; else hi = mid;
+      }
+      const gap = Math.min(Math.abs(p.t - (times[lo] ?? Infinity)),
+        Math.abs(p.t - (times[lo - 1] ?? -Infinity)));
+      const near = Number.isFinite(gap) ? 1 / (1 + gap / 3600e3) : 0;
+      const list = words(p);
+      const overlap = list.filter(t => tags.has(t)).length / (list.length || 1);
+      return (sources.has(p.source) ? 3 : 0) + near + overlap;
+    };
+  }
+
+  async function filterPreviews(extras, mirrors, load, cache = null, timeout = 1500) {
     const size = p => p.preview && p.w > 0 && p.h > 0 && /\.(png|jpe?g)(?:\?|$)/i.test(p.file)
       ? p.w + 'x' + p.h : null;
     const groups = new Map();
     for (const p of extras) {
       const key = size(p);
       if (!key) continue;
-      if (!groups.has(key)) groups.set(key, { items: [], refs: [] });
+      if (!groups.has(key)) groups.set(key, { items: [], refs: [], seen: new Set() });
       groups.get(key).items.push(p);
     }
-    // Bound extra network traffic on searches with thousands of common-size posts.
-    let budget = 24;
-    for (const p of mirrors) {
-      const group = groups.get(size(p));
-      if (group && budget > 0) { group.refs.push(p); budget--; }
+    for (const p of mirrors) groups.get(size(p))?.refs.push(p);
+    const active = [...groups.values()].filter(g => g.items.length + g.refs.length > 1);
+    if (!active.length) return extras;
+
+    const posts = active.flatMap(g => g.items.concat(g.refs));
+    const hashes = new Map();
+    if (cache) {
+      const saved = await cache.read(posts.map(p => p.md5)).catch(() => []);
+      saved.forEach((value, i) => { if (value) hashes.set(posts[i], value); });
     }
+    const jobs = [], refs = [];
+    for (const g of active) {
+      for (const p of g.items) if (!hashes.has(p)) jobs.push(p);
+      for (const p of g.refs) if (hashes.has(p)) g.seen.add(hashes.get(p));
+      const unmatched = g.items.filter(p => !g.seen.has(hashes.get(p)));
+      if (!unmatched.length || !g.refs.length) continue;
+      const score = ranker(unmatched);
+      for (const p of g.refs) if (!hashes.has(p)) refs.push({ p, score: score(p) });
+    }
+    refs.sort((a, b) => b.score - a.score);
+    jobs.push(...refs.slice(0, 24).map(r => r.p));
+
+    // Pull jobs in priority order even when the background queue favors newer requests.
+    const writes = [];
+    let next = 0, expired = false, timer;
+    async function worker() {
+      while (!expired && next < jobs.length) {
+        const p = jobs[next++];
+        try {
+          const hash = await previewHash(await load(p.preview));
+          hashes.set(p, hash);
+          if (p.md5) writes.push([p.md5, hash]);
+        } catch { /* Missing preview: keep the post. */ }
+      }
+    }
+    if (jobs.length) {
+      const done = Promise.all(Array.from({ length: Math.min(6, jobs.length) }, worker));
+      await Promise.race([done, new Promise(resolve => { timer = setTimeout(resolve, timeout); })]);
+      expired = true;
+      clearTimeout(timer);
+      if (cache && writes.length) await cache.write(writes).catch(() => {});
+    }
+
     const drop = new Set();
-    await Promise.all([...groups.values()].map(async ({ items, refs }) => {
-      if (items.length + refs.length < 2) return;
-      const posts = refs.concat(items);
-      const keys = await Promise.all(posts.map(async p => {
-        try { return previewKey(await load(p.preview)); } catch { return null; }
-      }));
-      const seen = new Set();
-      keys.forEach((key, i) => {
-        if (!key) return;
-        if (i >= refs.length && seen.has(key)) drop.add(posts[i]);
-        seen.add(key);
-      });
-    }));
+    for (const { items, refs, seen } of active) {
+      for (const p of refs) if (hashes.has(p)) seen.add(hashes.get(p));
+      for (const p of items) {
+        const hash = hashes.get(p);
+        if (!hash) continue;
+        if (seen.has(hash)) drop.add(p);
+        seen.add(hash);
+      }
+    }
     return extras.filter(p => !drop.has(p));
   }
 

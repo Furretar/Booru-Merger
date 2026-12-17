@@ -127,17 +127,20 @@ async function gel(params, urgent) {
 const TTL = { a: 7 * 86400e3, d: 30 * 86400e3, n: 2 * 86400e3 };
 const md5Mem = new Map();
 const dbP = new Promise((res, rej) => {
-  const r = indexedDB.open('booru-merger', 1);
-  r.onupgradeneeded = () => r.result.createObjectStore('md5');
+  const r = indexedDB.open('booru-merger', 2);
+  r.onupgradeneeded = event => {
+    if (event.oldVersion < 1) r.result.createObjectStore('md5');
+    r.result.createObjectStore('previewHashes');
+  };
   r.onsuccess = () => res(r.result);
   r.onerror = () => rej(r.error);
 }).catch(() => null);
 
-async function idbGetMany(keys) {
+async function idbGetMany(keys, store = 'md5') {
   const db = await dbP;
   if (!db || !keys.length) return [];
   return new Promise(res => {
-    const st = db.transaction('md5').objectStore('md5');
+    const st = db.transaction(store).objectStore(store);
     const out = new Array(keys.length);
     let left = keys.length;
     keys.forEach((k, i) => {
@@ -147,11 +150,13 @@ async function idbGetMany(keys) {
     });
   });
 }
-async function idbPutMany(entries) {
+async function idbPutMany(entries, store = 'md5') {
   const db = await dbP;
   if (!db || !entries.length) return;
-  const st = db.transaction('md5', 'readwrite').objectStore('md5');
+  const tx = db.transaction(store, 'readwrite');
+  const st = tx.objectStore(store);
   for (const [k, v] of entries) st.put(v, k);
+  return new Promise(resolve => { tx.oncomplete = tx.onabort = resolve; });
 }
 
 // Returns Map md5 -> {id, t, del} for every md5 that exists on Danbooru.
@@ -353,13 +358,13 @@ async function computePage(req, urgent) {
   const cls = E.classify(cands, pageMd5, status, botSet(), lag);
   const pending = cls.unique.filter(x => x.e >= lo && x.e < hi);
   const mirrors = cands.filter(p => pageMd5.has(p.md5) || status.get(p.md5)?.del === false);
-  // Keep the MD5-only result if the image CDN stalls.
-  let timer;
-  const extras = await Promise.race([
-    E.filterPreviews(pending, mirrors, url => getThumb(url, urgent)),
-    new Promise(resolve => { timer = setTimeout(() => resolve(pending), 1500); }),
-  ]);
-  clearTimeout(timer);
+  const generation = cacheGeneration;
+  const extras = await E.filterPreviews(pending, mirrors, url => getThumb(url, urgent), {
+    read: keys => idbGetMany(keys, 'previewHashes'),
+    write: async entries => {
+      if (generation === cacheGeneration) await idbPutMany(entries, 'previewHashes');
+    },
+  });
   cls.dups += pending.length - extras.length;
   const res = {
     page: posts.map(p => ({ id: p.id, t: p.t })),
@@ -409,6 +414,7 @@ function getThumb(url, urgent) {
 }
 function prefetchThumbs(extras) { for (const x of extras) if (x.preview) getThumb(x.preview, false).catch(() => {}); }
 
+let cacheGeneration = 0;
 function clearCaches() {
   results.clear(); danPageCache.clear(); qStates.clear(); hiHints.clear(); gelTop = null;
 }
@@ -430,7 +436,17 @@ async function handle(msg) {
     case 'stats': return { lag: lag.summary(), md5Cached: md5Mem.size, queries: qStates.size, results: results.size };
     case 'clear': {
       clearCaches(); md5Mem.clear(); thumbs.clear();
-      const db = await dbP; if (db) db.transaction('md5', 'readwrite').objectStore('md5').clear();
+      cacheGeneration++;
+      const db = await dbP;
+      if (db) {
+        const tx = db.transaction(['md5', 'previewHashes'], 'readwrite');
+        tx.objectStore('md5').clear();
+        tx.objectStore('previewHashes').clear();
+        await new Promise((resolve, reject) => {
+          tx.oncomplete = resolve;
+          tx.onabort = () => reject(tx.error);
+        });
+      }
       return true;
     }
     case 'resetLag': lag = new E.LagStats(); lagSeen.clear(); await browser.storage.local.remove('lag'); return true;
