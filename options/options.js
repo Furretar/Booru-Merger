@@ -1,7 +1,7 @@
 'use strict';
 /* global browser */
 const DEFAULTS = { enabled: true, gelApiKey: '', gelUserId: '', botNames: 'danbooru', prefetchPages: 2,
-  gelLimit: 100, maxGelBatches: 40, respectBlacklist: true, showStatus: true };
+  gelLimit: 100, maxGelBatches: 40, respectBlacklist: true, showStatus: true, updateIndex: true };
 const $ = id => document.getElementById(id);
 const out = v => { $('out').textContent = typeof v === 'string' ? v : JSON.stringify(v, fmt, 2); };
 const fmt = (k, v) => (typeof v === 'number' && /median|p90|p99|max$|maxLag/.test(k) && Number.isFinite(v))

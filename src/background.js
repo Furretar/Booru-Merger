@@ -1,5 +1,5 @@
 'use strict';
-/* global browser, BMEngine */
+/* global browser, BMEngine, BMTimeIndex */
 const E = globalThis.BMEngine;
 const DAN = 'https://danbooru.donmai.us';
 const GEL = 'https://gelbooru.com/index.php';
@@ -14,6 +14,7 @@ const DEFAULTS = {
   maxGelBatches: 40,
   respectBlacklist: true,
   showStatus: true,
+  updateIndex: true,
 };
 let settings = { ...DEFAULTS };
 let lag = new E.LagStats();
@@ -54,6 +55,7 @@ browser.storage.onChanged.addListener((ch, area) => {
   if (area === 'local' && ch.settings) {
     settings = { ...DEFAULTS, ...(ch.settings.newValue || {}) };
     clearCaches();
+    scheduleIndex();
   }
 });
 
@@ -90,7 +92,8 @@ async function fetchJson(url, init) {
   for (let i = 0; i < 4; i++) {
     try {
       const r = await fetch(url, init);
-      if (r.status === 429 || r.status >= 500) throw new Error(`HTTP ${r.status}`);
+      if (r.status === 429) throw Object.assign(new Error("HTTP 429"), { fatal: true });
+      if (r.status >= 500) throw new Error(`HTTP ${r.status}`);
       const text = await r.text();
       if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status}: ${text.slice(0, 120)}`), { fatal: true });
       try { return text ? JSON.parse(text) : null; } catch {
@@ -98,7 +101,7 @@ async function fetchJson(url, init) {
       }
     } catch (e) {
       err = e;
-      if (e.fatal) break;
+      if (e.fatal || init?.signal?.aborted) break;
       await new Promise(r => setTimeout(r, 500 * 2 ** i));
     }
   }
@@ -114,12 +117,12 @@ async function gel(params, urgent) {
   const p = new URLSearchParams({ page: 'dapi', s: 'post', q: 'index', json: '1', ...params });
   if (settings.gelApiKey) p.set('api_key', settings.gelApiKey);
   if (settings.gelUserId) p.set('user_id', settings.gelUserId);
-  const j = await gelQ(() => fetchJson(`${GEL}?${p}`, { credentials: 'include' }), urgent);
+  const j = await gelQ(() => fetchJson(`${GEL}?${p}`, { credentials: "include", signal: AbortSignal.timeout(15000) }), urgent);
   let posts = j && (j.post || (Array.isArray(j) ? j : null));
   if (posts && !Array.isArray(posts)) posts = [posts];
   posts = (posts || []).map(E.normGelPost).filter(x => x.gid && Number.isFinite(x.t));
   posts.sort((a, b) => b.gid - a.gid);
-  for (const x of [posts[0], posts[posts.length - 1]]) if (x) addGelPoint(x.gid, x.t);
+  if (posts.length) await rememberTimes(posts).catch(() => {});
   return posts;
 }
 
@@ -127,10 +130,11 @@ async function gel(params, urgent) {
 const TTL = { a: 7 * 86400e3, d: 30 * 86400e3, n: 2 * 86400e3 };
 const md5Mem = new Map();
 const dbP = new Promise((res, rej) => {
-  const r = indexedDB.open('booru-merger', 2);
+  const r = indexedDB.open('booru-merger', 3);
   r.onupgradeneeded = event => {
     if (event.oldVersion < 1) r.result.createObjectStore('md5');
-    r.result.createObjectStore('previewHashes');
+    if (event.oldVersion < 2) r.result.createObjectStore('previewHashes');
+    r.result.createObjectStore('times');
   };
   r.onsuccess = () => res(r.result);
   r.onerror = () => rej(r.error);
@@ -197,44 +201,126 @@ async function resolveMd5(md5s, urgent) {
   return out;
 }
 
-// ---------- Gelbooru id <-> time map (interpolation search) ----------
-let gelPts = [];
+// ---------- bundled time index + local incremental updates ----------
+const timeIndex = (async () => {
+  const db = await dbP;
+  const learned = db ? await new Promise(resolve => {
+    const r = db.transaction('times').objectStore('times').getAll();
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => resolve([]);
+  }) : [];
+  const res = await fetch(browser.runtime.getURL('src/gel-times.bin'));
+  if (!res.ok) throw Error('Missing time index');
+  return new BMTimeIndex(await res.arrayBuffer(), learned);
+})().catch(() => new BMTimeIndex(new ArrayBuffer(0)));
+
 let gelTop = null;
-function addGelPoint(id, t) {
-  gelPts.push({ id, t });
-  if (gelPts.length > 600) gelPts = gelPts.slice(-400);
-}
 async function gelNewest(urgent) {
   if (gelTop && Date.now() - gelTop.at < 60e3) return gelTop;
   const [p] = await gel({ limit: 1 }, urgent);
-  if (!p) throw new Error('Gelbooru returned no posts (API key / user id needed?)');
+  if (!p) throw Error('Gelbooru returned no posts (API key / user id needed?)');
   gelTop = { id: p.gid, t: p.t, at: Date.now() };
   return gelTop;
 }
-// Smallest-ish id cursor such that every Gelbooru post uploaded at/before time T has id < cursor.
+
+async function rememberTimes(posts) {
+  const index = await timeIndex;
+  const writes = [];
+  for (const p of posts) {
+    const point = index.learn(p.gid, p.t);
+    if (point) writes.push([point.slot, point]);
+  }
+  if (writes.length) await idbPutMany(writes, 'times');
+}
+
+// Direct ID lookups are much faster than range queries. A deleted sample
+// boundary needs a range query to find its nearest surviving predecessor.
+async function sampleAt(id, urgent) {
+  const [exact] = await gel({id, limit:1}, urgent);
+  if (exact?.gid === id) return exact;
+  const [prev] = await gel({tags:'id:<=' + id, limit:1}, urgent);
+  if (!prev || prev.gid > id) throw Error('No valid Gelbooru index sample');
+  return prev;
+}
+
 async function gelCursorAtTime(T, urgent) {
-  const top = await gelNewest(urgent);
-  if (T >= top.t) return Infinity;
-  let above = top;
-  for (let iter = 0; iter < 10; iter++) {
-    above = top; let below = null;
-    for (const p of gelPts) {
-      if (p.t >= T) { if (p.id < above.id) above = p; } else if (!below || p.id > below.id) below = p;
-    }
-    // Overshooting by up to an hour only costs a few extra posts in the tagged walk.
-    if (above.t - T < 3600e3 || (below && above.id - below.id <= 300)) break;
-    let guess;
-    if (below && below.id < above.id) {
-      guess = below.id + (above.id - below.id) * (T - below.t) / (above.t - below.t);
-    } else {
-      guess = above.id - (8000 / 86400e3) * (above.t - T); // ~8k posts/day until we know better
-    }
-    guess = Math.max(1, Math.round(guess) + 100);
-    if (guess >= above.id - 1) break; // can't get closer without creeping one post at a time
-    const [p] = await gel({ limit: 1, tags: `id:<=${guess}` }, urgent);
-    if (!p) addGelPoint(guess, -1e15);
+  const index = await timeIndex;
+  let {below, above} = index.bounds(T);
+  if (!above) {
+    above = await gelNewest(urgent);
+    if (above.t <= T) return Infinity;
+  }
+  if (!below) below = {id:0, t:Date.UTC(2007, 0, 1)};
+  // Most lookups stop here. For unfilled spans, clamp the interpolation
+  // to guarantee progress even when upload rates change sharply.
+  for (let i = 0; i < 24 && above.id - below.id > 200; i++) {
+    const ratio = (T - below.t) / (above.t - below.t);
+    const f = i < 3 ? Math.max(0.25, Math.min(0.75, ratio)) : 0.5;
+    const guess = below.id + Math.floor((above.id - below.id) * f);
+    const p = await sampleAt(guess, urgent);
+    if (p.t > T) above = {id:p.gid, t:p.t};
+    else below = {id:guess, t:p.t};
   }
   return above.id + 1;
+}
+
+const INDEX_ALARM = 'update-gel-times';
+let updating = false;
+const canUpdate = () => settings.enabled && settings.updateIndex && settings.gelApiKey && settings.gelUserId;
+
+async function scheduleIndex(minutes = 1) {
+  if (!browser.alarms) return;
+  if (!canUpdate()) { await browser.alarms.clear(INDEX_ALARM); return; }
+  const alarm = await browser.alarms.get(INDEX_ALARM);
+  if (alarm?.periodInMinutes === minutes) return;
+  await browser.alarms.create(INDEX_ALARM, {delayInMinutes:minutes, periodInMinutes:minutes});
+}
+
+async function updateIndex() {
+  await ready;
+  if (updating || !canUpdate() || !(await dbP)) return;
+  updating = true;
+  let delay = 1;
+  try {
+    const index = await timeIndex;
+    const top = await gelNewest(false);
+    const deadline = Date.now() + 24000;
+    for (let i = 0; i < 20 && Date.now() < deadline && canUpdate(); i++) {
+      const slot = index.next(top.id);
+      if (slot === null) { delay = 30; break; }
+      const p = await sampleAt((slot + 1) * 100, false);
+      if (p.gid <= slot * 100) {
+        const empty = {slot};
+        index.insert(empty);
+        await idbPutMany([[slot,empty]], 'times');
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  } catch {
+    delay = 30; // Stop on errors, including throttling. Resume on the next alarm.
+  } finally {
+    updating = false;
+    await scheduleIndex(delay);
+  }
+}
+
+if (browser.alarms) {
+  browser.alarms.onAlarm.addListener(alarm => {
+    if (alarm.name === INDEX_ALARM) return updateIndex();
+  });
+  ready.then(async () => {
+    if (!(await browser.alarms.get(INDEX_ALARM))) await scheduleIndex();
+  });
+}
+
+async function indexStats() {
+  const index = await timeIndex;
+  const newestId = Math.max(gelTop?.id || 0, index.ids.at(-1) || 0);
+  const lastComplete = Math.floor(newestId / 100);
+  let remaining = 0;
+  for (let i = index.firstDynamic; i < lastComplete; i++) if (!index.present.has(i)) remaining++;
+  return { bundled:index.bundled, learned:index.ids.length - index.bundled,
+    newestId, remaining, updating };
 }
 
 // ---------- per-query Gelbooru coverage ----------
@@ -246,7 +332,7 @@ function qState(key) {
   return s;
 }
 async function walkGel(qs, gelQuery, start, stopT, urgent) {
-  qs.segs = qs.segs.filter(s => s.top !== Infinity || Date.now() - s.at < 3 * 60e3);
+  qs.segs = qs.segs.filter(s => Date.now() - s.at < (s.top === Infinity ? 3 : 10) * 60e3);
   const out = [];
   let cursor = start, batches = 0, truncated = false;
   for (;;) {
@@ -257,7 +343,8 @@ async function walkGel(qs, gelQuery, start, stopT, urgent) {
       if (s.end || s.minT < stopT) break;
       continue;
     }
-    if (batches++ >= settings.maxGelBatches) { truncated = true; break; }
+    if (batches >= settings.maxGelBatches) { truncated = true; break; }
+    batches++;
     const tags = (gelQuery + (cursor === Infinity ? '' : ` id:<${cursor}`)).trim();
     const limit = settings.gelLimit;
     const posts = await gel({ tags, limit }, urgent);
@@ -433,7 +520,7 @@ async function handle(msg) {
       }
     }
     case 'thumb': return getThumb(msg.url, true);
-    case 'stats': return { lag: lag.summary(), md5Cached: md5Mem.size, queries: qStates.size, results: results.size };
+    case 'stats': return { timeIndex:await indexStats(), lag: lag.summary(), md5Cached: md5Mem.size, queries: qStates.size, results: results.size };
     case 'clear': {
       clearCaches(); md5Mem.clear(); thumbs.clear();
       cacheGeneration++;
